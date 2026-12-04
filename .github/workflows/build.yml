@@ -1,0 +1,43 @@
+name: build-totk-touch
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main ]
+
+jobs:
+  build:
+    runs-on: macos-15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Show toolchain
+        run: |
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-path
+
+      - name: Build dylib
+        run: |
+          mkdir -p out
+          SDK=$(xcrun --sdk iphoneos --show-sdk-path)
+          xcrun -sdk iphoneos clang \
+            -target arm64-apple-ios15.0 \
+            -isysroot "$SDK" \
+            -dynamiclib \
+            -framework Foundation -framework UIKit \
+            -fobjc-arc -O2 \
+            -Wno-deprecated-declarations \
+            -install_name @executable_path/Frameworks/libTotkTouch.dylib \
+            src/bridge.m \
+            -o out/libTotkTouch.dylib
+          file out/libTotkTouch.dylib
+          lipo -info out/libTotkTouch.dylib
+          echo "--- linked symbols sanity ---"
+          xcrun nm -u out/libTotkTouch.dylib | head -40
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: libTotkTouch
+          path: out/libTotkTouch.dylib

@@ -77,14 +77,17 @@ static void tnk_log(NSString *fmt, ...) {
     NSString *s = [[NSString alloc] initWithFormat:fmt arguments:ap];
     va_end(ap);
     NSLog(@"[TotkTouch] %@", s);
-    static NSString *path = nil;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{
-        NSString *docs = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
-        path = [docs stringByAppendingPathComponent:@"totk_touch.log"];
-    });
-    FILE *f = fopen(path.UTF8String, "a");
-    if (f) { fprintf(f, "%s\n", s.UTF8String); fclose(f); }
+    @try {
+        static NSString *path = nil;
+        static dispatch_once_t once;
+        dispatch_once(&once, ^{
+            NSString *docs = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
+            if (docs) path = [docs stringByAppendingPathComponent:@"totk_touch.log"];
+        });
+        if (!path) return;
+        FILE *f = fopen(path.UTF8String, "a");
+        if (f) { fprintf(f, "%s\n", s.UTF8String); fclose(f); }
+    } @catch (NSException *e) { }
 }
 
 // ---------------------------------------------------------------
@@ -321,42 +324,54 @@ static void tnk_toggle(void) {
 // ---------------------------------------------------------------
 
 static void tnk_install_overlay(void) {
-    UIWindow *w = nil;
-    for (UIScene *s in UIApplication.sharedApplication.connectedScenes) {
-        if (![s isKindOfClass:UIWindowScene.class]) continue;
-        UIWindowScene *ws = (UIWindowScene *)s;
-        for (UIWindow *cw in ws.windows) { if (cw.isKeyWindow) { w = cw; break; } }
-        if (!w) w = ws.windows.firstObject;
-        if (w) break;
+    @try {
+        UIWindow *w = nil;
+        for (UIScene *s in UIApplication.sharedApplication.connectedScenes) {
+            if (![s isKindOfClass:UIWindowScene.class]) continue;
+            UIWindowScene *ws = (UIWindowScene *)s;
+            for (UIWindow *cw in ws.windows) { if (cw.isKeyWindow) { w = cw; break; } }
+            if (!w) w = ws.windows.firstObject;
+            if (w) break;
+        }
+        if (!w) w = UIApplication.sharedApplication.keyWindow;
+        if (!w) { tnk_log(@"no window yet"); return; }
+
+        if (g_overlay && g_overlay.superview) { [g_overlay.superview bringSubviewToFront:g_overlay]; return; }
+        if (!w.rootViewController) { tnk_log(@"no rootViewController yet"); return; }
+
+        g_overlay = [[TnkOverlay alloc] initWithFrame:w.bounds];
+        g_overlay.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+        [w addSubview:g_overlay];
+        [w bringSubviewToFront:g_overlay];
+        g_overlay.userInteractionEnabled = g_enabled;
+
+        UIView *root = w.rootViewController.view;
+        if (root) {
+            UITapGestureRecognizer *tap = [[UITapGestureRecognizer alloc]
+                initWithTarget:TnkGestureTrap.shared action:@selector(fire:)];
+            tap.numberOfTouchesRequired = 3;
+            tap.numberOfTapsRequired = 2;
+            tap.cancelsTouchesInView = NO;
+            tap.delaysTouchesBegan = NO;
+            tap.delaysTouchesEnded = NO;
+            [root addGestureRecognizer:tap];
+        } else {
+            tnk_log(@"root view nil, gesture not installed");
+        }
+
+        tnk_log(@"overlay installed, window=%@ enabled=%@", NSStringFromClass(w.class), g_enabled ? @"YES" : @"NO");
+    } @catch (NSException *e) {
+        tnk_log(@"install_overlay exception: %@", e.reason);
     }
-    if (!w) w = UIApplication.sharedApplication.keyWindow;
-    if (!w) { tnk_log(@"no window yet"); return; }
-
-    if (g_overlay && g_overlay.superview) { [g_overlay.superview bringSubviewToFront:g_overlay]; return; }
-
-    g_overlay = [[TnkOverlay alloc] initWithFrame:w.bounds];
-    g_overlay.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-    [w addSubview:g_overlay];
-    [w bringSubviewToFront:g_overlay];
-
-    // three-finger double tap, attached to root VC view so it works in both modes
-    UIView *root = w.rootViewController.view ?: w;
-    UITapGestureRecognizer *tap = [[UITapGestureRecognizer alloc]
-        initWithTarget:TnkGestureTrap.shared action:@selector(fire:)];
-    tap.numberOfTouchesRequired = 3;
-    tap.numberOfTapsRequired = 2;
-    tap.cancelsTouchesInView = NO;
-    tap.delaysTouchesBegan = NO;
-    tap.delaysTouchesEnded = NO;
-    [root addGestureRecognizer:tap];
-
-    tnk_log(@"overlay installed, window=%@ enabled=%@", NSStringFromClass(w.class), g_enabled ? @"YES" : @"NO");
 }
 
 __attribute__((constructor))
 static void tnk_boot(void) {
-    NSUserDefaults *d = NSUserDefaults.standardUserDefaults;
-    if ([d objectForKey:@"TOTK_DIRECT_TOUCH"]) g_enabled = [d boolForKey:@"TOTK_DIRECT_TOUCH"];
+    tnk_log(@"=== TotkTouch dylib loaded ===");
+    @try {
+        NSUserDefaults *d = NSUserDefaults.standardUserDefaults;
+        if ([d objectForKey:@"TOTK_DIRECT_TOUCH"]) g_enabled = [d boolForKey:@"TOTK_DIRECT_TOUCH"];
+    } @catch (NSException *e) { }
 
     TnkRebind rb[] = {
         {"__ZN2nn3hid19GetTouchScreenStateILm1EEEvPNS0_16TouchScreenStateIXT_EEE",  (void *)tnk_state_1,  NULL, &g_reboundState},
@@ -396,20 +411,22 @@ static void tnk_boot(void) {
     tnk_rebind(rb, sizeof(rb) / sizeof(rb[0]));
     tnk_log(@"rebind done: state=%d states=%d", g_reboundState, g_reboundStates);
 
-    for (int i = 0; i < 40; i++) {
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)((0.5 + i * 0.25) * NSEC_PER_SEC)),
+    for (int i = 0; i < 20; i++) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)((0.5 + i * 0.5) * NSEC_PER_SEC)),
                        dispatch_get_main_queue(), ^{
-            if (!g_overlay || !g_overlay.superview) tnk_install_overlay();
+            tnk_install_overlay();
         });
     }
 
-    [NSNotificationCenter.defaultCenter addObserverForName:NSUserDefaultsDidChangeNotification
-                                                    object:nil
-                                                     queue:NSOperationQueue.mainQueue
-                                                usingBlock:^(NSNotification *n) {
-        BOOL v = g_enabled;
-        NSUserDefaults *d2 = NSUserDefaults.standardUserDefaults;
-        if ([d2 objectForKey:@"TOTK_DIRECT_TOUCH"]) v = [d2 boolForKey:@"TOTK_DIRECT_TOUCH"];
-        if (v != g_enabled) { g_enabled = v; tnk_apply_state(NO); }
-    }];
+    @try {
+        [NSNotificationCenter.defaultCenter addObserverForName:NSUserDefaultsDidChangeNotification
+                                                        object:nil
+                                                         queue:NSOperationQueue.mainQueue
+                                                    usingBlock:^(NSNotification *n) {
+            BOOL v = g_enabled;
+            NSUserDefaults *d2 = NSUserDefaults.standardUserDefaults;
+            if ([d2 objectForKey:@"TOTK_DIRECT_TOUCH"]) v = [d2 boolForKey:@"TOTK_DIRECT_TOUCH"];
+            if (v != g_enabled) { g_enabled = v; tnk_apply_state(NO); }
+        }];
+    } @catch (NSException *e) { }
 }

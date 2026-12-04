@@ -25,7 +25,7 @@ jobs:
             -target arm64-apple-ios15.0 \
             -isysroot "$SDK" \
             -dynamiclib \
-            -framework Foundation -framework UIKit -framework QuartzCore \
+            -framework Foundation -framework UIKit -framework QuartzCore -framework CoreGraphics \
             -fobjc-arc -O2 \
             -Wno-deprecated-declarations \
             -install_name @executable_path/Frameworks/libDmTouch.dylib \

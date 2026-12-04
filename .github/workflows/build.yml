@@ -17,7 +17,7 @@ jobs:
           xcodebuild -version
           xcrun --sdk iphoneos --show-sdk-path
 
-      - name: Build dylib
+      - name: Build DmTouch dylib
         run: |
           mkdir -p out
           SDK=$(xcrun --sdk iphoneos --show-sdk-path)
@@ -25,19 +25,17 @@ jobs:
             -target arm64-apple-ios15.0 \
             -isysroot "$SDK" \
             -dynamiclib \
-            -framework Foundation -framework UIKit \
+            -framework Foundation -framework UIKit -framework QuartzCore \
             -fobjc-arc -O2 \
             -Wno-deprecated-declarations \
-            -install_name @executable_path/Frameworks/libTotkTouch.dylib \
-            src/bridge.m \
-            -o out/libTotkTouch.dylib
-          file out/libTotkTouch.dylib
-          lipo -info out/libTotkTouch.dylib
-          echo "--- linked symbols sanity ---"
-          xcrun nm -u out/libTotkTouch.dylib | head -40
+            -install_name @executable_path/Frameworks/libDmTouch.dylib \
+            src/dm_bridge.m \
+            -o out/libDmTouch.dylib
+          file out/libDmTouch.dylib
+          lipo -info out/libDmTouch.dylib
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
-          name: libTotkTouch
-          path: out/libTotkTouch.dylib
+          name: libDmTouch
+          path: out/libDmTouch.dylib

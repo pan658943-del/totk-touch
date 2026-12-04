@@ -133,19 +133,30 @@ static void tnk_rebind(TnkRebind *rb, size_t nrb) {
         if (!hdr || hdr->magic != MH_MAGIC_64) continue;
         if (hdr->filetype != MH_EXECUTE) continue;
 
-        uint32_t symoff = 0, nsyms = 0, stroff = 0;
+        /* --- locate LC_SYMTAB and LC_DYSYMTAB --- */
+        uint32_t symoff = 0, nsyms = 0, stroff = 0, strsize = 0;
+        uint32_t indirectoff = 0, nindirect = 0;
+        BOOL haveDysym = NO;
+
         struct load_command *lc = (struct load_command *)(hdr + 1);
         for (uint32_t i = 0; i < hdr->ncmds; i++) {
             if (lc->cmd == LC_SYMTAB) {
                 struct symtab_command *st = (struct symtab_command *)lc;
-                symoff = st->symoff; nsyms = st->nsyms; stroff = st->stroff;
+                symoff = st->symoff; nsyms = st->nsyms;
+                stroff = st->stroff; strsize = st->strsize;
+            } else if (lc->cmd == LC_DYSYMTAB) {
+                struct dysymtab_command *dy = (struct dysymtab_command *)lc;
+                indirectoff = dy->indirectsymoff;
+                nindirect   = dy->nindirectsyms;
+                haveDysym   = YES;
             }
             lc = (struct load_command *)((char *)lc + lc->cmdsize);
         }
-        if (!nsyms || !stroff) continue;
+        if (!nsyms || !stroff || !haveDysym || !nindirect) continue;
 
         const struct nlist_64 *syms = (const struct nlist_64 *)((const char *)hdr + symoff);
         const char *strs = (const char *)hdr + stroff;
+        const uint32_t *indirectBase = (const uint32_t *)((const char *)hdr + indirectoff);
 
         lc = (struct load_command *)(hdr + 1);
         for (uint32_t i = 0; i < hdr->ncmds; i++) {
@@ -156,35 +167,41 @@ static void tnk_rebind(TnkRebind *rb, size_t nrb) {
             struct segment_command_64 *seg = (struct segment_command_64 *)lc;
             struct section_64 *secs = (struct section_64 *)(seg + 1);
             for (uint32_t s = 0; s < seg->nsects; s++) {
-                BOOL lazy = !strcmp(secs[s].sectname, "__la_symbol_ptr");
-                BOOL nong = !strcmp(secs[s].sectname, "__got") ||
-                            !strcmp(secs[s].sectname, "__nl_symbol_ptr");
-                if (!lazy && !nong) continue;
+                uint32_t type = secs[s].flags & SECTION_TYPE;
+                BOOL isPtr = (type == S_LAZY_SYMBOL_POINTERS) ||
+                             (type == S_NON_LAZY_SYMBOL_POINTERS) ||
+                             (type == S_THREAD_LOCAL_VARIABLE_POINTERS);
+                if (!isPtr) continue;
                 if (secs[s].size == 0) continue;
 
-                const uint32_t *indirect =
-                    (const uint32_t *)((const char *)hdr + secs[s].reserved1);
                 void **slots = (void **)((char *)hdr + secs[s].offset);
                 uint32_t nslots = (uint32_t)(secs[s].size / sizeof(void *));
+                uint32_t base   = secs[s].reserved1;
 
                 for (uint32_t e = 0; e < nslots; e++) {
-                    if (!indirect) break;
-                    uint32_t idx = indirect[e];
+                    uint32_t ii = base + e;
+                    if (ii >= nindirect) continue;              /* bounds */
+                    uint32_t idx = indirectBase[ii];
                     if (idx == INDIRECT_SYMBOL_ABS || idx == INDIRECT_SYMBOL_LOCAL) continue;
-                    if (idx >= nsyms) continue;
-                    const char *nm = strs + syms[idx].n_un.n_strx;
-                    if (!nm || !*nm) continue;
+                    if ((idx & (INDIRECT_SYMBOL_ABS | INDIRECT_SYMBOL_LOCAL)) != 0) continue;
+                    if (idx >= nsyms) continue;                 /* bounds */
+
+                    uint32_t strx = syms[idx].n_un.n_strx;
+                    if (strx == 0 || strx >= strsize) continue;  /* bounds */
+                    const char *nm = strs + strx;
+
                     for (size_t r = 0; r < nrb; r++) {
-                        if (strcmp(nm, rb[r].name) != 0) continue;
+                        if (strncmp(nm, rb[r].name, strsize - strx) != 0) continue;
                         if (rb[r].orig && !*rb[r].orig) *rb[r].orig = slots[e];
                         slots[e] = rb[r].repl;
                         if (rb[r].hit) (*rb[r].hit)++;
+                        break;
                     }
                 }
             }
             lc = (struct load_command *)((char *)lc + lc->cmdsize);
         }
-        break; // only main executable
+        break; /* only the main executable */
     }
 }
 

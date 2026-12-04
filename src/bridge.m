@@ -428,6 +428,14 @@ static void tnk_boot(void) {
     tnk_rebind(rb, sizeof(rb) / sizeof(rb[0]));
     tnk_log(@"rebind done: state=%d states=%d", g_reboundState, g_reboundStates);
 
+    if (g_reboundState + g_reboundStates == 0) {
+        /* This port has no dynamically-bound nn::hid touchscreen symbols.
+           Do nothing at all so the game behaves exactly as before. */
+        g_enabled = NO;
+        tnk_log(@"no touchscreen symbols in this build -> direct touch unavailable, staying idle");
+        return;
+    }
+
     for (int i = 0; i < 20; i++) {
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)((0.5 + i * 0.5) * NSEC_PER_SEC)),
                        dispatch_get_main_queue(), ^{
